@@ -21,6 +21,8 @@ var (
 	ErrNoResults = errors.New("no results found for your query")
 	ErrBadServer = errors.New("that server is not available, try a different result")
 	ErrTimeout   = errors.New("timed out waiting for a response from IRC")
+	ErrUnhealthy = errors.New("the IRC connection wasn't responding, so it's been reset — please try again in a minute")
+	ErrBusy      = errors.New("the bot is busy with other requests, please try again in a few minutes")
 )
 
 const (
@@ -31,7 +33,21 @@ const (
 	// Discord deferred interactions stay valid ~15 min, so we stay under that.
 	searchTimeout   = 8 * time.Minute
 	downloadTimeout = 13 * time.Minute
+
+	// The search bot acknowledges a query ("...has been accepted") within
+	// seconds when the link is healthy, long before results arrive. If we hear
+	// nothing at all for this long, the connection is the problem — not a slow
+	// search — so we reset it rather than making the user wait out
+	// searchTimeout for nothing.
+	defaultSearchAckTimeout = 2 * time.Minute
+
+	// How long a request may wait for earlier requests to finish before giving
+	// up, so a stuck operation can't build an unbounded queue of users.
+	queueTimeout = 10 * time.Minute
 )
+
+// searchAckTimeout is a variable so tests can shorten it.
+var searchAckTimeout = defaultSearchAckTimeout
 
 // Broker turns the asynchronous, single shared IRC connection into a
 // serialized, synchronous request/response API suitable for a multi-user
@@ -46,12 +62,14 @@ type Broker struct {
 	handlers  core.Handlers
 	logCloser io.Closer
 
-	// opMu serializes whole operations end-to-end so that asynchronous IRC
-	// events can be unambiguously matched to the waiting caller.
-	opMu sync.Mutex
+	// opSem serializes whole operations end-to-end so that asynchronous IRC
+	// events can be unambiguously matched to the waiting caller. It's a channel
+	// rather than a mutex so waiting callers can give up.
+	opSem chan struct{}
 
 	// sinkMu guards the currently active result sinks.
 	sinkMu     sync.Mutex
+	ackSink    chan struct{}
 	searchSink chan []core.BookDetail
 	bookSink   chan string
 	errSink    chan error
@@ -77,6 +95,7 @@ func NewBroker(cfg Config) (*Broker, error) {
 		searchBot: cfg.SearchBot,
 		rateLimit: cfg.RateLimit,
 		debug:     cfg.Debug,
+		opSem:     make(chan struct{}, 1),
 	}
 
 	handlers := core.Handlers{
@@ -88,9 +107,12 @@ func NewBroker(cfg Config) (*Broker, error) {
 			log.Printf("Transfer complete: %s", path)
 			b.deliverBook(path)
 		},
-		NoResults: func() { b.deliverErr(ErrNoResults) },
-		BadServer: func() { b.deliverErr(ErrBadServer) },
-		Erred:     func(err error) { b.deliverErr(err) },
+		SearchAccepted: func() { b.deliverAck() },
+		Disconnected:   func() { log.Printf("Discord: IRC connection dropped, reconnecting…") },
+		Reconnected:    func() { log.Printf("Discord: IRC connection re-established") },
+		NoResults:      func() { b.deliverErr(ErrNoResults) },
+		BadServer:      func() { b.deliverErr(ErrBadServer) },
+		Erred:          func(err error) { b.deliverErr(err) },
 		Progress: func(filename string, size int64) io.Writer {
 			log.Printf("Receiving %q (%s)", filename, humanBytes(size))
 			if b.debug {
@@ -134,8 +156,10 @@ func (b *Broker) Disconnect() {
 // Search sends a query and returns the parsed results. Calls are serialized and
 // rate-limited.
 func (b *Broker) Search(ctx context.Context, query string) ([]core.BookDetail, error) {
-	b.opMu.Lock()
-	defer b.opMu.Unlock()
+	if err := b.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer b.release()
 
 	// Respect the minimum interval between searches.
 	if wait := time.Until(b.lastSearch.Add(b.rateLimit)); wait > 0 {
@@ -146,9 +170,10 @@ func (b *Broker) Search(ctx context.Context, query string) ([]core.BookDetail, e
 		}
 	}
 
+	ack := make(chan struct{}, 1)
 	sink := make(chan []core.BookDetail, 1)
 	errSink := make(chan error, 1)
-	b.setSinks(sink, nil, errSink)
+	b.setSinks(ack, sink, nil, errSink)
 	defer b.clearSinks()
 
 	b.client.Search(b.searchBot, query)
@@ -157,27 +182,39 @@ func (b *Broker) Search(ctx context.Context, query string) ([]core.BookDetail, e
 		log.Printf("[debug] sent search for %q to @%s", query, b.searchBot)
 	}
 
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case err := <-errSink:
-		return nil, err
-	case <-time.After(searchTimeout):
-		return nil, ErrTimeout
-	case books := <-sink:
-		return books, nil
+	deadline := time.After(searchTimeout)
+	ackDeadline := time.After(searchAckTimeout)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case err := <-errSink:
+			return nil, err
+		case <-deadline:
+			return nil, ErrTimeout
+		case books := <-sink:
+			return books, nil
+		case <-ack:
+			ackDeadline = nil // healthy link; now just wait for results
+		case <-ackDeadline:
+			log.Printf("Discord: no acknowledgement for search %q after %s; resetting the IRC connection", query, searchAckTimeout)
+			b.client.Reconnect()
+			return nil, ErrUnhealthy
+		}
 	}
 }
 
 // Download requests a book (by its full result line) and returns the path to
 // the saved file. Calls are serialized.
 func (b *Broker) Download(ctx context.Context, bookLine string) (string, error) {
-	b.opMu.Lock()
-	defer b.opMu.Unlock()
+	if err := b.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer b.release()
 
 	sink := make(chan string, 1)
 	errSink := make(chan error, 1)
-	b.setSinks(nil, sink, errSink)
+	b.setSinks(nil, nil, sink, errSink)
 	defer b.clearSinks()
 
 	b.client.Download(bookLine)
@@ -197,14 +234,41 @@ func (b *Broker) Download(ctx context.Context, bookLine string) (string, error) 
 	}
 }
 
-func (b *Broker) setSinks(search chan []core.BookDetail, book chan string, errs chan error) {
+// acquire waits for exclusive use of the IRC connection, giving up if ctx ends
+// or the queue doesn't move within queueTimeout.
+func (b *Broker) acquire(ctx context.Context) error {
+	select {
+	case b.opSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(queueTimeout):
+		return ErrBusy
+	}
+}
+
+func (b *Broker) release() { <-b.opSem }
+
+func (b *Broker) setSinks(ack chan struct{}, search chan []core.BookDetail, book chan string, errs chan error) {
 	b.sinkMu.Lock()
 	defer b.sinkMu.Unlock()
-	b.searchSink, b.bookSink, b.errSink = search, book, errs
+	b.ackSink, b.searchSink, b.bookSink, b.errSink = ack, search, book, errs
 }
 
 func (b *Broker) clearSinks() {
-	b.setSinks(nil, nil, nil)
+	b.setSinks(nil, nil, nil, nil)
+}
+
+func (b *Broker) deliverAck() {
+	b.sinkMu.Lock()
+	ch := b.ackSink
+	b.sinkMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (b *Broker) deliverSearch(books []core.BookDetail) {

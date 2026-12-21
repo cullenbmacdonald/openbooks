@@ -16,6 +16,16 @@ transfer).
 2. Waits ~2s (the server often sends a private message first).
 3. Joins `#ebooks`.
 
+That fixed-delay JOIN is ignored if registration isn't finished yet, so the
+client also (re)joins on `RPL_WELCOME` (`001`), on `404`/`442` (can't send /
+not on channel), and when it is itself `KICK`ed. On `433` (nick in use —
+usually our own ghost after a drop) it retries as `<nick>_<n>`; reconnects
+start from the configured nick again.
+
+`irc.Conn` refreshes a read deadline (`DefaultReadIdleTimeout`, 5m) before every
+read. A healthy server is never silent that long, so hitting it means a
+half-open link; the reader returns and `IrcClient`'s auto-reconnect takes over.
+
 `core.IrcClient.StartReader` then runs `core.StartReader`, which scans the socket
 line by line and classifies each line into an `event`.
 
@@ -34,6 +44,13 @@ The reader does **string matching** on raw lines to produce events:
 | `ServerList` | `353`/`366` (NAMES) | channel user list |
 | `Ping` | `PING` | keepalive — must `PONG` |
 | `Version` | `\x01VERSION\x01` | CTCP version query — must reply |
+| `Welcome` | command `001` | registration finished — join the channel |
+| `NickInUse` | command `433` | pick another nick |
+| `NotInChannel` | command `404` / `442` | rejoin the channel |
+| `Kicked` | command `KICK` | rejoin if we were the target |
+
+The last four are matched on the parsed IRC command (`connectionEvent`), not
+substrings, so channel chatter can't trigger them.
 
 `core.IrcClient` registers handlers for all of these; UIs only see the
 higher-level `core.Handlers` callbacks.

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -169,9 +170,35 @@ func (server *server) startDiscordBot(ctx context.Context) {
 		Version:     cfg.UserAgent,
 	}
 
+	// Run the bot under a supervisor: if it fails (e.g. IRC or Discord was
+	// unreachable when the container started), retry with backoff instead of
+	// leaving the web server up and the bot silently dead until a restart.
 	go func() {
-		if err := discord.Run(ctx, discordCfg); err != nil {
-			server.log.Printf("Discord bot stopped: %v", err)
+		const (
+			minBackoff = 10 * time.Second
+			maxBackoff = 5 * time.Minute
+		)
+		backoff := minBackoff
+		for {
+			started := time.Now()
+			err := discord.Run(ctx, discordCfg)
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				err = errors.New("exited unexpectedly")
+			}
+			// A run that stayed up a while was healthy; start backoff over.
+			if time.Since(started) > maxBackoff {
+				backoff = minBackoff
+			}
+			server.log.Printf("Discord bot stopped: %v (restarting in %s)", err, backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}()
 }

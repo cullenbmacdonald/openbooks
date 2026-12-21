@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +73,7 @@ type IrcClient struct {
 	version    string // CTCP VERSION reply
 	serverName string // used for PONG replies and reconnects
 	enableTLS  bool   // whether the connection uses TLS (for reconnects)
+	baseNick   string // the configured nick; restored on every reconnect
 	servers    IrcServers
 }
 
@@ -78,14 +81,15 @@ type IrcClient struct {
 // version is reported to the IRC server in response to CTCP VERSION queries.
 func NewIrcClient(username, version, saveDir string) *IrcClient {
 	return &IrcClient{
-		Conn:    irc.New(username, version),
-		saveDir: saveDir,
-		version: version,
+		Conn:     irc.New(username, version),
+		saveDir:  saveDir,
+		version:  version,
+		baseNick: username,
 	}
 }
 
 // Username returns the IRC nick of this client.
-func (c *IrcClient) Username() string { return c.Conn.Username }
+func (c *IrcClient) Username() string { return c.Conn.CurrentNick() }
 
 // Servers returns the most recently parsed channel user list.
 func (c *IrcClient) Servers() IrcServers { return c.servers }
@@ -99,6 +103,15 @@ func (c *IrcClient) Connect(server string, enableTLS bool) error {
 
 // Disconnect closes the IRC connection.
 func (c *IrcClient) Disconnect() { c.Conn.Disconnect() }
+
+// Reconnect drops the current IRC link so the reader loop started by
+// StartReader re-establishes it from scratch. Use it when the link looks alive
+// but isn't working (e.g. requests go unanswered). It's a no-op for the
+// connection's lifetime if StartReader isn't running.
+func (c *IrcClient) Reconnect() {
+	log.Printf("IRC: forcing a reconnect for %s", c.Username())
+	c.Conn.Disconnect()
+}
 
 // Search sends a query to the search bot. Results are delivered via Handlers.
 func (c *IrcClient) Search(searchBot, query string) { SearchBook(c.Conn, searchBot, query) }
@@ -163,6 +176,7 @@ func (c *IrcClient) readLoop(ctx context.Context, handler EventHandler, h Handle
 // rejoining the channel.
 func (c *IrcClient) reconnect() error {
 	c.Conn.Disconnect()
+	c.Conn.SetNick(c.baseNick)
 	return Join(c.Conn, c.serverName, c.enableTLS)
 }
 
@@ -184,6 +198,36 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 		c.Conn.Pong(c.serverName)
 	}
 	handler[Version] = func(line string) { SendVersionInfo(c.Conn, line, c.version) }
+
+	// Connection health. Join() sends JOIN on a fixed delay after NICK/USER; if
+	// registration takes longer than that (slow ident/DNS lookups, a nick
+	// collision with our own ghost after a drop) the JOIN is ignored and we end
+	// up connected — answering PINGs — but not in #ebooks, so every search goes
+	// nowhere. These handlers make sure we always end up registered and joined.
+	handler[Welcome] = func(string) {
+		// Registration is complete: (re)join. Joining twice is harmless.
+		c.Conn.JoinChannel("ebooks")
+	}
+	handler[NickInUse] = func(string) {
+		// Usually our own previous session that the server hasn't timed out yet.
+		nick := fmt.Sprintf("%s_%d", c.baseNick, time.Now().Unix()%1000)
+		log.Printf("IRC: nick %q is in use, retrying as %q", c.Conn.CurrentNick(), nick)
+		c.Conn.Nick(nick)
+	}
+	handler[NotInChannel] = func(line string) {
+		log.Printf("IRC: not able to send to #ebooks, rejoining: %s", line)
+		c.Conn.JoinChannel("ebooks")
+	}
+	handler[Kicked] = func(line string) {
+		// ":op!user@host KICK #ebooks <victim> :reason"
+		fields := strings.Fields(line)
+		if len(fields) < 4 || !strings.EqualFold(fields[3], c.Conn.CurrentNick()) {
+			return
+		}
+		log.Printf("IRC: kicked from %s, rejoining: %s", fields[2], line)
+		time.Sleep(5 * time.Second)
+		c.Conn.JoinChannel("ebooks")
+	}
 	handler[ServerList] = func(text string) {
 		c.servers = ParseServers(text)
 		if h.ServerList != nil {
