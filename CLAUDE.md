@@ -81,7 +81,11 @@ don't "fix" it unless that's the task.
   deadline so a stalled sender fails instead of hanging with a `.temp` file.
 - **The Discord bot shares one IRC connection** for all users, so it serializes
   requests through a `Broker` and connects with a distinct nick (`<name>-bot`)
-  to avoid colliding with the web server. See
+  to avoid colliding with the web server. Because a wedged shared link takes
+  the bot down for everyone, the stack self-heals: an idle-read watchdog in
+  `irc.Conn`, (re)JOIN on `001`/`404`/`442`/`KICK`, nick fallback on `433`, a
+  forced reconnect when a search is never acknowledged, and a supervisor that
+  restarts `discord.Run` if it fails. See
   [Discord Bot](docs/docs/developers/discord-bot.md).
 - **Don't commit `server/app/package-lock.json` churn.** npm rewrites it with
   `"peer": true` noise; keep it out of unrelated commits.

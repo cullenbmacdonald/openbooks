@@ -23,6 +23,10 @@ const (
 	ServerList     = event(8)
 	Ping           = event(9)
 	Version        = event(10)
+	Welcome        = event(11) // RPL_WELCOME (001): registration finished
+	NickInUse      = event(12) // ERR_NICKNAMEINUSE (433)
+	NotInChannel   = event(13) // ERR_CANNOTSENDTOCHAN (404) / ERR_NOTONCHANNEL (442)
+	Kicked         = event(14) // KICK from a channel (consumer checks the target)
 )
 
 // Unique identifiers found in the message for various different events.
@@ -63,7 +67,9 @@ func StartReader(ctx context.Context, irc *irc.Conn, handler EventHandler) {
 			}
 
 			event := noOp
-			if strings.Contains(text, sendMessage) {
+			if ev, ok := connectionEvent(text); ok {
+				event = ev
+			} else if strings.Contains(text, sendMessage) {
 				if strings.Contains(text, searchResultIdentifier) {
 					event = SearchResult
 				} else {
@@ -99,4 +105,38 @@ func StartReader(ctx context.Context, irc *irc.Conn, handler EventHandler) {
 			}
 		}
 	}
+}
+
+// ircCommand returns the command/numeric of a raw IRC line, e.g. "001",
+// "PRIVMSG" or "KICK". Lines look like ":prefix COMMAND params..." (the prefix
+// is optional).
+func ircCommand(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	if strings.HasPrefix(fields[0], ":") {
+		if len(fields) < 2 {
+			return ""
+		}
+		return fields[1]
+	}
+	return fields[0]
+}
+
+// connectionEvent classifies the connection-health lines the client must react
+// to in order to stay registered and in the channel. It matches on the parsed
+// command rather than substrings so channel chatter can't trigger it.
+func connectionEvent(line string) (event, bool) {
+	switch ircCommand(line) {
+	case "001":
+		return Welcome, true
+	case "433":
+		return NickInUse, true
+	case "404", "442":
+		return NotInChannel, true
+	case "KICK":
+		return Kicked, true
+	}
+	return noOp, false
 }

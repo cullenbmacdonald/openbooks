@@ -36,9 +36,16 @@ separate IRC connection (see "Isolation" below).
 One bot process serves many Discord users over **one** IRC connection. IRC
 replies have no request id, so the broker:
 
-- Holds `opMu` for the full duration of a search or download (serializing them).
+- Holds `opSem` for the full duration of a search or download (serializing them).
+  Waiting requests give up when their context ends or after `queueTimeout`
+  (`ErrBusy`), so one stuck operation can't build an unbounded queue.
 - Routes the in-flight result to the waiting caller via "sink" channels.
 - Enforces the search rate limit and applies search/download timeouts.
+- Treats a search the search bot never acknowledges (`has been accepted`)
+  within `searchAckTimeout` (2m) as a broken link: it calls
+  `IrcClient.Reconnect()` and returns `ErrUnhealthy` instead of making the user
+  wait out the full search timeout. A shared connection that looks alive but
+  isn't is the failure mode that used to need a service restart.
 
 This is the single-shared-connection model; contrast with the web server's
 one-connection-per-browser approach. See
@@ -47,7 +54,10 @@ one-connection-per-browser approach. See
 ## Isolation from the web server
 
 `server.startDiscordBot` builds a `discord.Config` from the server config and
-launches `discord.Run` in a goroutine bound to the server's context. The bot
+launches `discord.Run` in a goroutine bound to the server's context. That
+goroutine supervises the bot: if `Run` fails (e.g. IRC or Discord was
+unreachable at startup) it is retried with backoff (10s → 5m) rather than
+leaving the web server up and the bot dead until a restart. The bot
 connects with a **distinct IRC nick** (`<name>-bot`) so it doesn't collide with
 the web server's per-browser connections. It shares the same download directory,
 search rate limit, `--log`, and `--debug` settings.
