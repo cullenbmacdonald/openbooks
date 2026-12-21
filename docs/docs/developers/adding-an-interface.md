@@ -51,15 +51,20 @@ This is the key architectural choice and dictates how much glue you write.
   each user's `IrcClient` only ever handles that user's replies. Set callbacks
   that route to that user. No serialization needed. Costs one IRC connection per
   active user.
-- **One shared connection for everyone** (like `discord/`): you must correlate
-  asynchronous IRC replies back to the requester yourself. IRC replies carry no
-  request id, so the simplest correct approach is to **serialize**: hold a mutex
-  for the duration of one search/download, route the next result to the waiting
-  caller, release. See `discord/broker.go` for a working synchronous wrapper
+- **One connection per request** (like `discord/`): a bounded pool opens a fresh
+  `IrcClient` for each search/download and closes it afterwards. Same trivial
+  correlation, requests run in parallel up to the cap, and a bad connection only
+  fails one request. See `discord/pool.go` for a working synchronous wrapper
   (`Search`/`Download` with timeouts + rate limiting).
+- **One shared connection for everyone**: you must correlate asynchronous IRC
+  replies back to the requester yourself. IRC replies carry no request id, so you
+  end up serializing every request, and one wedged connection stalls all users.
+  The Discord bot used to work this way and moved off it.
 
-If you share a connection **alongside the web server**, use a distinct IRC nick
-(the Discord bot uses `<name>-bot`) so you don't collide.
+Give each concurrent connection a **distinct IRC nick** (the Discord bot uses
+`<name>-bot1`, `<name>-bot2`, …) so they don't collide with each other or the web
+server. `core.IrcClient` falls back to an alternate nick on `433`, but distinct
+nicks avoid the round-trip.
 
 ### Save location
 

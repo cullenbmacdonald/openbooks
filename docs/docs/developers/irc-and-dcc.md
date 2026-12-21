@@ -109,7 +109,7 @@ leaves a `.temp`; `core.IrcClient` removes it on error.
 IRC Highway tolerates OpenBooks on good behavior. Two mechanisms enforce this:
 
 1. **Search rate limiting** — at most ~1 search per 10s per instance. The server
-   (`SearchTimeout`), CLI, and Discord broker (`RateLimit`) all enforce this. Do
+   (`SearchTimeout`), CLI, and Discord pool (`RateLimit`, shared across its connections) all enforce this. Do
    not remove or shorten it casually.
 2. **Version allow-listing** — IRC Highway sends CTCP `VERSION`; the reply
    (`ircVersion` in `cmd/openbooks/main.go`, e.g. `OpenBooks 4.3.0`) must be on

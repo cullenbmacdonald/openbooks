@@ -26,8 +26,12 @@ type Config struct {
 	Debug       bool          // Enable verbose progress/debug logging on stdout.
 	Log         bool          // Write raw IRC traffic to a log file under <dir>/logs.
 
+	// MaxConnections caps how many IRC connections run at once (one per search
+	// or download). Zero means DefaultMaxConnections.
+	MaxConnections int
+
 	// IRC settings (sourced from the shared global flags).
-	UserName  string
+	UserName  string // Nick prefix; each connection appends its slot number.
 	Server    string
 	EnableTLS bool
 	SearchBot string
@@ -47,15 +51,16 @@ type session struct {
 }
 
 type bot struct {
-	broker   *Broker
+	pool     *Pool
 	booksDir string // absolute directory where downloads are saved
 
 	mu       sync.Mutex
 	sessions map[string]*session
 }
 
-// Run connects to IRC, opens the Discord session, registers the /request-book
-// command, and runs until ctx is cancelled. The caller owns the lifecycle
+// Run opens the Discord session, registers the /request-book
+// command, and runs until ctx is cancelled. IRC connections are opened per
+// request by the Pool, so Run itself doesn't depend on IRC being reachable. The caller owns the lifecycle
 // (e.g. signal handling); Run performs best-effort cleanup on exit.
 //
 // It is intended to run alongside the web server: when a token and guild are
@@ -65,16 +70,15 @@ func Run(ctx context.Context, cfg Config) error {
 		return errors.New("a Discord bot token is required")
 	}
 
-	broker, err := NewBroker(cfg)
+	pool, err := NewPool(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("connecting to IRC: %w", err)
+		return err
 	}
-	log.Printf("Discord: connected to IRC server %s as %s", cfg.Server, cfg.UserName)
-	broker.Start(ctx)
+	defer pool.Close()
+	log.Printf("Discord: each request opens its own IRC connection to %s (nicks %s1..%d)", cfg.Server, cfg.UserName, cap(pool.slots))
 
 	dg, err := discordgo.New("Bot " + cfg.Token)
 	if err != nil {
-		broker.Disconnect()
 		return fmt.Errorf("creating discord session: %w", err)
 	}
 	// Slash commands and component interactions only need the Guilds intent.
@@ -87,7 +91,7 @@ func Run(ctx context.Context, cfg Config) error {
 	log.Printf("Discord: downloads will be saved to %s", booksDir)
 
 	b := &bot{
-		broker:   broker,
+		pool:     pool,
 		booksDir: booksDir,
 		sessions: make(map[string]*session),
 	}
@@ -98,7 +102,6 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 
 	if err := dg.Open(); err != nil {
-		broker.Disconnect()
 		return fmt.Errorf("opening discord session: %w", err)
 	}
 
@@ -116,7 +119,6 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	if err != nil {
 		dg.Close()
-		broker.Disconnect()
 		return fmt.Errorf("registering /request-book command: %w", err)
 	}
 	if cfg.GuildID != "" {
@@ -135,7 +137,6 @@ func Run(ctx context.Context, cfg Config) error {
 		log.Printf("Discord: failed to remove command: %v", err)
 	}
 	dg.Close()
-	broker.Disconnect()
 	return nil
 }
 
@@ -168,7 +169,9 @@ func (b *bot) handleRequest(s *discordgo.Session, i *discordgo.InteractionCreate
 		ctx, cancel := context.WithTimeout(context.Background(), searchTimeout+30*time.Second)
 		defer cancel()
 
-		books, err := b.broker.Search(ctx, query)
+		books, err := b.pool.Search(ctx, query, func() {
+			b.editContent(s, i, fmt.Sprintf("⏳ Busy with other requests — your search for *%s* will start shortly…", query))
+		})
 		if err != nil {
 			b.editContent(s, i, fmt.Sprintf("❌ Search failed: %v", err))
 			return
@@ -248,7 +251,9 @@ func (b *bot) handleSelect(s *discordgo.Session, i *discordgo.InteractionCreate)
 		ctx, cancel := context.WithTimeout(context.Background(), downloadTimeout+30*time.Second)
 		defer cancel()
 
-		path, err := b.broker.Download(ctx, book.Full)
+		path, err := b.pool.Download(ctx, book.Full, func() {
+			b.followup(s, i, "⏳ Busy with other requests — your download will start shortly…")
+		})
 		if err != nil {
 			b.followup(s, i, fmt.Sprintf("❌ Download failed: %v", err))
 			return

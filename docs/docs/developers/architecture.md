@@ -84,10 +84,9 @@ callbacks (print to stdout, push JSON over a websocket, reply in Discord).
   marshal the same JSON responses (`server/messages.go`) and push them over the
   socket. Serves the embedded React app. This per-connection model is how each
   user's IRC responses stay isolated.
-- **`discord/`** — **one shared** `IrcClient` for all Discord users. Because IRC
-  replies carry no correlation id, a `Broker` (`discord/broker.go`) serializes
-  requests and exposes a synchronous `Search`/`Download`. See
-  [Discord Bot](./discord-bot.md).
+- **`discord/`** — a short-lived `IrcClient` **per search or download**, from a
+  small `Pool` (`discord/pool.go`) that caps concurrent connections and exposes
+  a synchronous `Search`/`Download`. See [Discord Bot](./discord-bot.md).
 - **`desktop/`** — starts the web server and opens it in a native webview.
 
 ## Connection models: current and future
@@ -114,9 +113,12 @@ graph LR
   B -->|single IRC conn| C[IRC Highway];
 ```
 
-The Discord bot's `Broker` is the first realization of this shared-connection
-model: it serializes requests over one connection and correlates each reply to
-the waiting caller. See
+The Discord bot tried this model (a `Broker` serializing requests over one
+connection) and moved away from it: requests from different users couldn't run
+in parallel, and one connection going bad while still looking alive took the bot
+down for everyone. It now opens a connection per request (see
+[Discord Bot](./discord-bot.md#why-a-connection-per-request)). Weigh those costs
+before sharing a connection elsewhere; see
 [Adding an Interface](./adding-an-interface.md#one-connection-vs-many).
 
 ## Entry points & wiring

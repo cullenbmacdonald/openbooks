@@ -25,7 +25,7 @@ See [Adding an Interface](docs/docs/developers/adding-an-interface.md).
 | `core/` | Shared orchestration: `IrcClient`, `Handlers`, search/download, parsers |
 | `cli/` | Terminal interface (wraps `core.IrcClient`) |
 | `server/` | Web server: chi router, websockets, embedded React app (`//go:embed app/dist`) |
-| `discord/` | Discord bot: `Run` + `Broker` (serializes the shared connection) |
+| `discord/` | Discord bot: `Run` + `Pool` (one short-lived IRC connection per search/download) |
 | `desktop/` | Native webview over the web server |
 | `cmd/openbooks/` | Cobra entrypoint (default desktop; `server` / `cli` subcommands) |
 | `cmd/mock_server/`, `mock/` | Mock IRC + DCC servers for local dev/tests |
@@ -79,14 +79,16 @@ don't "fix" it unless that's the task.
   blocked. See [IRC & DCC](docs/docs/developers/irc-and-dcc.md).
 - **DCC transfers can stall.** `dcc/dcc.go` has a dial timeout + per-read idle
   deadline so a stalled sender fails instead of hanging with a `.temp` file.
-- **The Discord bot shares one IRC connection** for all users, so it serializes
-  requests through a `Broker` and connects with a distinct nick (`<name>-bot`)
-  to avoid colliding with the web server. Because a wedged shared link takes
-  the bot down for everyone, the stack self-heals: an idle-read watchdog in
-  `irc.Conn`, (re)JOIN on `001`/`404`/`442`/`KICK`, nick fallback on `433`, a
-  forced reconnect when a search is never acknowledged, and a supervisor that
-  restarts `discord.Run` if it fails. See
-  [Discord Bot](docs/docs/developers/discord-bot.md).
+- **The Discord bot opens an IRC connection per search/download** from a
+  small `Pool` (`--discord-connections`, default 3), with nicks
+  `<name>-bot1`, `<name>-bot2`, … It used to share one connection, which
+  serialized every user and let one wedged link break the bot for everyone — don't
+  go back to that without reading
+  [Discord Bot](docs/docs/developers/discord-bot.md). Close a pooled connection by
+  cancelling its reader context *before* `Disconnect`, or core's auto-reconnect
+  revives it. The core stack also self-heals long-lived connections (web/CLI): an
+  idle-read watchdog in `irc.Conn`, (re)JOIN on `001`/`404`/`442`/`KICK`, and nick
+  fallback on `433`.
 - **Don't commit `server/app/package-lock.json` churn.** npm rewrites it with
   `"peer": true` noise; keep it out of unrelated commits.
 

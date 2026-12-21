@@ -5,14 +5,14 @@ sync as things land.
 
 ## Architecture
 
-- [ ] **Switch the web server to a single shared IRC connection.** It currently
-  opens one IRC connection *per browser* (`server/` creates a `core.IrcClient`
-  per websocket). The shared `core.IrcClient` and the Discord bot's `Broker`
-  (serialized requests + reply correlation, `discord/broker.go`) are the pattern
-  to build on. See [Architecture](./architecture.md#connection-models-current-and-future).
-- [ ] **Handle IRC nick collisions** (e.g. retry with an alternate nick on
-  collision). Today the bot only *avoids* colliding with the web server by using
-  a `<name>-bot` nick — there's no general recovery if a nick is already in use.
+- [ ] **Reconsider a single shared IRC connection for the web server.** It
+  opens one IRC connection *per browser*. The Discord bot tried sharing one
+  connection and moved to a connection per request because sharing serialized
+  every user and let one wedged link stall everyone — see
+  [Architecture](./architecture.md#connection-models-current-and-future) before
+  picking this up.
+- [x] **Handle IRC nick collisions.** `core.IrcClient` retries with an alternate
+  nick on `433`.
 - [ ] **Reconnect to the same IRC connection when a websocket drops.** Currently
   the IRC connection is torn down immediately on disconnect (`server/client.go`
   `readPump`). Consider keeping the `Client` alive for a grace period so a

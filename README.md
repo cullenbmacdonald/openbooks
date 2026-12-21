@@ -24,9 +24,9 @@ This fork builds on upstream `openbooks` with the following changes (see the
 for the full changelog):
 
 - **Discord bot interface** — request and download books from a Discord server.
-  All users are serialized through one shared IRC connection via a `Broker`, and
-  the bot connects with a distinct `<name>-bot` nick to avoid colliding with the
-  web server.
+  Each search and download gets its own short-lived IRC connection (up to
+  `--discord-connections`, default 3, at once), using `<name>-bot1`,
+  `<name>-bot2`, … nicks to avoid colliding with each other and the web server.
 - **Reworked core IRC client** — the shared `core.IrcClient` now exposes a
   `Handlers` callback model so every interface (CLI, web, desktop, Discord) is a
   thin wrapper over one implementation. DCC transfers gained a dial timeout and a
