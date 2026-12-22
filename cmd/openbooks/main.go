@@ -29,6 +29,7 @@ type GlobalFlags struct {
 	UserAgent    string
 	DiscordToken string
 	DiscordGuild string
+	DiscordConns int
 }
 
 var debug bool
@@ -46,6 +47,7 @@ func init() {
 	desktopCmd.PersistentFlags().StringVarP(&globalFlags.UserAgent, "useragent", "u", fmt.Sprintf("OpenBooks %s", ircVersion), "UserAgent / Version Reported to IRC Server.")
 	desktopCmd.PersistentFlags().StringVar(&globalFlags.DiscordToken, "discord-token", "", "Discord bot token. Enables the Discord bot (with --discord-guild). Falls back to the DISCORD_TOKEN env var.")
 	desktopCmd.PersistentFlags().StringVar(&globalFlags.DiscordGuild, "discord-guild", "", "Discord guild (server) ID to register the /request-book command in. Required to enable the Discord bot.")
+	desktopCmd.PersistentFlags().IntVar(&globalFlags.DiscordConns, "discord-connections", 3, "Maximum IRC connections the Discord bot opens at once. Each search or download gets its own connection, so this is how many can run in parallel.")
 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {

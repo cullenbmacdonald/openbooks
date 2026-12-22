@@ -27,29 +27,45 @@ separate IRC connection (see "Isolation" below).
   short-lived in-memory `session` map (keyed by a UUID embedded in the select
   menu's custom id) so a selection can be mapped back to its result set; reaped
   after `sessionTTL`.
-- **`discord/broker.go`** — `Broker`: wraps `core.IrcClient` and turns the
-  shared, asynchronous connection into a **serialized, synchronous** API
-  (`Search` / `Download`) with timeouts, rate limiting, and progress logging.
+- **`discord/pool.go`** — `Pool`: gives **every search and every download its
+  own short-lived `core.IrcClient`** and exposes a synchronous
+  `Search` / `Download` API with timeouts, rate limiting, and progress logging.
 
-## Why a Broker
+## Why a connection per request
 
-One bot process serves many Discord users over **one** IRC connection. IRC
-replies have no request id, so the broker:
+The bot used to share **one** long-lived IRC connection between all Discord
+users (a `Broker` serialized requests over it). That had two problems: only one
+search or download could run at a time, so a second user's request queued and
+often timed out; and when that one connection went bad while still looking alive,
+the bot broke for everyone until the service was restarted.
 
-- Holds `opSem` for the full duration of a search or download (serializing them).
-  Waiting requests give up when their context ends or after `queueTimeout`
-  (`ErrBusy`), so one stuck operation can't build an unbounded queue.
-- Routes the in-flight result to the waiting caller via "sink" channels.
-- Enforces the search rate limit and applies search/download timeouts.
-- Treats a search the search bot never acknowledges (`has been accepted`)
-  within `searchAckTimeout` (2m) as a broken link: it calls
-  `IrcClient.Reconnect()` and returns `ErrUnhealthy` instead of making the user
-  wait out the full search timeout. A shared connection that looks alive but
-  isn't is the failure mode that used to need a service restart.
+Now each request works like a browser tab on the web server:
 
-This is the single-shared-connection model; contrast with the web server's
-one-connection-per-browser approach. See
-[adding-an-interface.md](adding-an-interface.md#one-connection-vs-many).
+1. `Pool.open` takes a free **slot** (at most `MaxConnections`, default 3,
+   `--discord-connections`). If none is free the caller waits, and the user sees
+   a "busy, starting shortly" message.
+2. It connects as `<name>-bot<slot>` (e.g. `me-bot1`, `me-bot2`) so concurrent
+   connections never collide on a nick, and waits until the server's NAMES list
+   for `#ebooks` arrives (the join is confirmed) — up to `joinTimeout` (60s).
+3. The search or download runs with that connection's own `core.Handlers`, so
+   replies need no correlation: whatever arrives on the connection belongs to
+   the one request.
+4. The connection is closed (reader context cancelled first, so core's
+   auto-reconnect doesn't kick in) and the slot freed.
+
+A search and the later download are separate connections: the user can take
+minutes to pick a book, and holding a connection open meanwhile would block
+others. Other behavior:
+
+- The search rate limit (`RateLimit`) is enforced across all connections.
+- A search the search bot never acknowledges (`has been accepted`) within
+  `searchAckTimeout` (2m) fails with `ErrNoAck` instead of waiting out the full
+  8-minute search timeout.
+- If a connection drops mid-request, the request fails immediately with
+  `ErrConnectionLost`; the next request gets a fresh connection.
+
+Keep `MaxConnections` small: IRC networks limit connections per host, and the
+web server's per-browser connections count too.
 
 ## Isolation from the web server
 
@@ -57,9 +73,9 @@ one-connection-per-browser approach. See
 launches `discord.Run` in a goroutine bound to the server's context. That
 goroutine supervises the bot: if `Run` fails (e.g. IRC or Discord was
 unreachable at startup) it is retried with backoff (10s → 5m) rather than
-leaving the web server up and the bot dead until a restart. The bot
-connects with a **distinct IRC nick** (`<name>-bot`) so it doesn't collide with
-the web server's per-browser connections. It shares the same download directory,
+leaving the web server up and the bot dead until a restart. The bot's
+connections use **distinct IRC nicks** (`<name>-bot1`, `<name>-bot2`, …) so they
+don't collide with each other or with the web server's per-browser connections. It shares the same download directory,
 search rate limit, `--log`, and `--debug` settings.
 
 ## Configuration
@@ -70,6 +86,7 @@ Enabled when **both** a token and a guild id are present:
 |------|-----|-------|
 | `--discord-token` | `DISCORD_TOKEN` | Bot token (Developer Portal → your app → Bot → Reset Token) |
 | `--discord-guild` | — | Guild (server) id; registers the command instantly in that guild |
+| `--discord-connections` | — | Max IRC connections at once (default 3) — i.e. how many searches/downloads run in parallel |
 
 ```bash
 openbooks server --name yournick \
@@ -94,6 +111,6 @@ Notes:
 
 Run with `--debug` for concise transfer progress on stdout (`Receiving …`,
 percentage, `Transfer complete`). Use `--log` to write the full raw IRC stream to
-`<dir>/logs/`. A download that stalls then fails with `i/o timeout` means the
+`<dir>/logs/` (all of the bot's connections share one log file). A download that stalls then fails with `i/o timeout` means the
 source bot is flaky — not a bug in the bot. See
 [irc-and-dcc.md](irc-and-dcc.md#dcc-transfer-dccdccgo).

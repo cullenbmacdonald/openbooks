@@ -63,7 +63,10 @@ type Config struct {
 	// set, a Discord bot runs alongside the web server.
 	DiscordToken   string
 	DiscordGuildID string
-	Debug          bool
+	// DiscordConnections caps the bot's concurrent IRC connections (one per
+	// search/download). Zero uses the discord package default.
+	DiscordConnections int
+	Debug              bool
 }
 
 func New(config Config) *server {
@@ -164,10 +167,12 @@ func (server *server) startDiscordBot(ctx context.Context) {
 		Debug:       cfg.Debug,
 		Log:         cfg.Log,
 		UserName:    cfg.UserName + "-bot",
-		Server:      cfg.Server,
-		EnableTLS:   cfg.EnableTLS,
-		SearchBot:   cfg.SearchBot,
-		Version:     cfg.UserAgent,
+
+		MaxConnections: cfg.DiscordConnections,
+		Server:         cfg.Server,
+		EnableTLS:      cfg.EnableTLS,
+		SearchBot:      cfg.SearchBot,
+		Version:        cfg.UserAgent,
 	}
 
 	// Run the bot under a supervisor: if it fails (e.g. IRC or Discord was
