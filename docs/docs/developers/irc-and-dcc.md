@@ -25,6 +25,15 @@ reconnect. On `433` (nick in use —
 usually our own ghost after a drop) it retries as `<nick>_<n>`; reconnects
 start from the configured nick again.
 
+**Wait before speaking.** `@Search` silently ignores a search sent right after
+someone joins `#ebooks`: no error and no "accepted", just nothing. In Dec 2026
+tests, searches sent immediately or 2s after joining got nothing, and one sent
+20s after joining was accepted within 2s. So `IrcClient` records when the
+NAMES list for `#ebooks` ends, and `Search`/`Download` block until
+`core.JoinSettle` (20s) after that. `SettleRemaining()` and `WaitSettled(ctx)`
+let a UI tell the user, or wait without blocking. The clock restarts after a
+reconnect, a kick, or a `404`/`442` rejoin.
+
 `irc.Conn` refreshes a read deadline (`DefaultReadIdleTimeout`, 5m) before every
 read. A healthy server is never silent that long, so hitting it means a
 half-open link; the reader returns and `IrcClient`'s auto-reconnect takes over.

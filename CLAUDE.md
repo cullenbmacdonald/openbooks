@@ -77,6 +77,11 @@ don't "fix" it unless that's the task.
   Highway **allow-lists client versions** via CTCP VERSION. `ircVersion` in
   `cmd/openbooks/main.go` must stay on their allow-list or connections are
   blocked. See [IRC & DCC](docs/docs/developers/irc-and-dcc.md).
+- **@Search ignores searches sent right after joining #ebooks.** It gives no
+  error, just silence. `core.IrcClient.Search`/`Download` wait until
+  `core.JoinSettle` (20s) after the join. Don't remove that or bypass it by
+  writing to `irc.Conn` directly. UIs should use `SettleRemaining()` to tell the
+  user and `WaitSettled(ctx)` to wait off the request path (see `server/websocket_requests.go`).
 - **DCC transfers can stall.** `dcc/dcc.go` has a dial timeout + per-read idle
   deadline so a stalled sender fails instead of hanging with a `.temp` file.
 - **The Discord bot must look like one person, not a bot.** #ebooks ops kick
