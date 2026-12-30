@@ -122,17 +122,39 @@ func TestRejoinsWhenNotInChannel(t *testing.T) {
 	f.expect(t, "JOIN #ebooks", 5*time.Second)
 }
 
-func TestRejoinsWhenKicked(t *testing.T) {
+// A kick is deliberate: we must report it and must NOT rejoin, either directly
+// or via the 404 we get when we next try to talk in the channel.
+func TestDoesNotRejoinWhenKicked(t *testing.T) {
 	f := newFakeIRC(t)
-	startClient(t, f, Handlers{})
+	kicked := make(chan [2]string, 1)
+	startClient(t, f, Handlers{Kicked: func(by, reason string) { kicked <- [2]string{by, reason} }})
 	conn := f.accept(t)
 	f.expect(t, "JOIN #ebooks", 5*time.Second)
 
-	// Someone else being kicked must not make us rejoin...
+	// Someone else being kicked is not our business.
 	conn.Write([]byte(":op!o@h KICK #ebooks someoneelse :bye\r\n"))
-	// ...but us being kicked must.
-	conn.Write([]byte(":op!o@h KICK #ebooks tester :bye\r\n"))
-	f.expect(t, "JOIN #ebooks", 10*time.Second)
+	conn.Write([]byte(":op!o@h KICK #ebooks tester :bot\r\n"))
+	select {
+	case got := <-kicked:
+		if got != [2]string{"op", "bot"} {
+			t.Fatalf("Kicked(%q, %q), want (op, bot)", got[0], got[1])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Kicked handler not called")
+	}
+
+	conn.Write([]byte(":irc.test 404 tester #ebooks :Cannot send to channel\r\n"))
+	deadline := time.After(7 * time.Second)
+	for {
+		select {
+		case l := <-f.lines:
+			if strings.HasPrefix(l, "JOIN") {
+				t.Fatalf("client rejoined after being kicked: %q", l)
+			}
+		case <-deadline:
+			return
+		}
+	}
 }
 
 // A half-open link (server gone, no FIN/RST) must not wedge the client forever:

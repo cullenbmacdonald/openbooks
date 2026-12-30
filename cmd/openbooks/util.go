@@ -23,7 +23,7 @@ func bindGlobalServerFlags(config *server.Config) {
 		config.DiscordToken = os.Getenv("DISCORD_TOKEN")
 	}
 	config.DiscordGuildID = globalFlags.DiscordGuild
-	config.DiscordConnections = globalFlags.DiscordConns
+	config.DiscordNick = globalFlags.DiscordNick
 }
 
 // Make sure the server config has a valid rate limit.

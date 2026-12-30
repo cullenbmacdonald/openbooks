@@ -18,7 +18,10 @@ transfer).
 
 That fixed-delay JOIN is ignored if registration isn't finished yet, so the
 client also (re)joins on `RPL_WELCOME` (`001`), on `404`/`442` (can't send /
-not on channel), and when it is itself `KICK`ed. On `433` (nick in use —
+not on channel). It does **not** rejoin after being `KICK`ed: a kick is an op's
+deliberate decision and auto-rejoining gets you banned. It reports the kick via
+`Handlers.Kicked` (or `Erred`), and stops rejoining on `404`/`442` until the next
+reconnect. On `433` (nick in use —
 usually our own ghost after a drop) it retries as `<nick>_<n>`; reconnects
 start from the configured nick again.
 
@@ -47,7 +50,7 @@ The reader does **string matching** on raw lines to produce events:
 | `Welcome` | command `001` | registration finished — join the channel |
 | `NickInUse` | command `433` | pick another nick |
 | `NotInChannel` | command `404` / `442` | rejoin the channel |
-| `Kicked` | command `KICK` | rejoin if we were the target |
+| `Kicked` | command `KICK` | if we were the target: report it, don't rejoin |
 
 The last four are matched on the parsed IRC command (`connectionEvent`), not
 substrings, so channel chatter can't trigger them.
