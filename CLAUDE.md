@@ -71,6 +71,65 @@ the frontend (e.g. `go build ./discord/`).
 — a parser-vs-testdata mismatch unrelated to current work. Don't be alarmed and
 don't "fix" it unless that's the task.
 
+## Releasing
+
+Tags are lightweight and look like `vX.Y.Z-cbm` (this fork's suffix). Pushing a
+tag that matches `v*.*.*` runs `.github/workflows/release.yml`, which builds all
+platforms and creates a **draft** release named `Release refs/tags/<tag>`.
+Publishing is a manual step.
+
+```bash
+git checkout master && git pull
+git tag vX.Y.Z-cbm && git push origin vX.Y.Z-cbm
+gh run watch "$(gh run list --workflow release.yml -L 1 --json databaseId -q '.[0].databaseId')" --exit-status
+gh release edit vX.Y.Z-cbm --draft=false --latest --title vX.Y.Z-cbm --notes "..."
+```
+
+Bump minor for new or changed flags or behaviour, and patch for fixes. Link the PR(s) in
+the notes.
+
+## Deploying to the home server
+
+The production instance (web UI + Discord bot) runs on a home server:
+
+- **Host:** `ssh -i ~/.ssh/proxmox_root cullen@192.168.1.230`. `cullen` has
+  sudo with a password; **ask the user for it**. Never write it into the repo,
+  which is public. For non-interactive use: `echo "$PW" | sudo -S -p "" <cmd>`.
+- **Service:** systemd unit `openbooks.service`, running as user `docker`.
+  `ExecStart=/home/docker/openbooks_linux server --log --debug -d /mnt/media/downloads -n gerrystiene --persist --no-browser-downloads --discord-guild …`.
+  The Discord token is in the unit's `Environment=DISCORD_TOKEN=…`; don't print
+  or copy it.
+- **Logs:** `sudo journalctl -u openbooks` holds app output (Discord search sent or
+  acknowledged, errors). Raw IRC traffic goes to `/mnt/media/downloads/logs/<nick>--<timestamp>.log`.
+  The web side logs as `gerrystiene--…` and the Discord bot as `ianedwards--…`.
+- **The server has no `curl`.** Download the release asset locally and `scp` it.
+  An earlier "deploy" silently restarted the old binary because the download had
+  failed.
+
+Install a release (from your machine):
+
+```bash
+D=$(mktemp -d)
+gh release download vX.Y.Z-cbm -R cullenbmacdonald/openbooks -p openbooks_linux -D "$D"
+shasum -a 256 "$D/openbooks_linux"          # compare with the release asset digest
+scp -i ~/.ssh/proxmox_root "$D/openbooks_linux" cullen@192.168.1.230:/tmp/openbooks_linux
+ssh -t -i ~/.ssh/proxmox_root cullen@192.168.1.230 'sudo sh -c "systemctl stop openbooks \
+  && install -o docker -m 755 /tmp/openbooks_linux /home/docker/openbooks_linux \
+  && sha256sum /home/docker/openbooks_linux && systemctl start openbooks" && rm /tmp/openbooks_linux'
+rm -rf "$D"
+```
+
+Then **verify it's the new build**. Don't assume:
+
+- `systemctl show openbooks -p ExecMainStartTimestamp` should show the time you just restarted.
+- `/home/docker/openbooks_linux server --help | grep discord-nick` should show the
+  current flags.
+- The journal line `Discord: connects to … as <nick> on demand` should be there.
+  The bot doesn't touch IRC until a `/request-book` comes in, so a new
+  `gerrystiene-bot--…` IRC log appearing at startup means an old binary is running.
+- Run a real `/request-book` and watch the journal for `sent search` followed
+  by results, not `never acknowledged`.
+
 ## Things that will bite you
 
 - **IRC etiquette is load-bearing.** Searches are rate-limited (≥10s) and IRC
