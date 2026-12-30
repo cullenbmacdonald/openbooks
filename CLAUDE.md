@@ -82,8 +82,10 @@ don't "fix" it unless that's the task.
 - **The Discord bot must look like one person, not a bot.** #ebooks ops kick
   bot-looking clients and host-ban ones that come back, which would also take
   down the web UI. So `discord.Link` uses **one** ordinary nick
-  (`--discord-nick`, never containing "bot"), connects on demand, leaves after
-  20m idle, runs one request at a time, and stays off IRC for 30m after a kick.
+  (`--discord-nick`, never containing "bot"), connects on demand, waits 20s
+  after joining before speaking (@Search silently ignores instant searches),
+  leaves after 20m idle, runs one request at a time, and stays off IRC for 30m
+  after a kick.
   Don't add nick rotation, parallel connections, or 24/7 idling without reading
   [Discord Bot](docs/docs/developers/discord-bot.md). A failed request discards
   its connection; close one by cancelling its reader context *before*

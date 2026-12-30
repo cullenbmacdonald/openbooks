@@ -45,6 +45,12 @@ const (
 	// How long to wait for a fresh connection to register and join #ebooks.
 	defaultJoinTimeout = 60 * time.Second
 
+	// How long to stay quiet after joining before saying anything in #ebooks.
+	// @Search silently ignores a search sent the instant someone joins (an
+	// anti-bot rule): tested Dec 2026, an immediate search got no answer while
+	// the same search 20s after joining was accepted in under 2s.
+	defaultSettle = 20 * time.Second
+
 	// How long the connection stays up after the last request before we quit.
 	// Long enough that a search followed by picking a book (or a few searches
 	// in a row) reuses one connection, like a person with a client open.
@@ -59,6 +65,7 @@ const (
 var (
 	searchAckTimeout = defaultSearchAckTimeout
 	joinTimeout      = defaultJoinTimeout
+	settle           = defaultSettle
 	linger           = defaultLinger
 	kickCooldown     = defaultKickCooldown
 )
@@ -70,6 +77,8 @@ var (
 //   - opened only when a Discord request arrives, kept open for linger after
 //     the last request, then closed with QUIT — never idling in #ebooks for
 //     days, and not joining and quitting for every single request;
+//   - nothing is said in #ebooks until settle after joining (@Search ignores
+//     anyone who searches the instant they join);
 //   - requests run one at a time (searches are rate limited anyway);
 //   - after a kick, no reconnecting for kickCooldown.
 //
@@ -145,6 +154,9 @@ func (l *Link) Search(ctx context.Context, query string, onWait func()) (books [
 	}
 	defer func() { l.release(c, err) }()
 
+	if err := c.waitSettled(ctx); err != nil {
+		return nil, err
+	}
 	if err := l.waitForRateLimit(ctx); err != nil {
 		return nil, err
 	}
@@ -184,6 +196,9 @@ func (l *Link) Download(ctx context.Context, bookLine string, onWait func()) (pa
 	}
 	defer func() { l.release(c, err) }()
 
+	if err := c.waitSettled(ctx); err != nil {
+		return "", err
+	}
 	c.client.Download(bookLine)
 	if l.cfg.Debug {
 		log.Printf("[debug] %s sent download request: %s", c.nick, bookLine)
@@ -317,12 +332,28 @@ type conn struct {
 	cancel    context.CancelFunc
 	dead      atomic.Bool // dropped or kicked: never reuse
 	closeOnce sync.Once
+	joinedAt  time.Time // when the join was confirmed; set before dial returns
 
 	joined   chan struct{}
 	accepted chan struct{}
 	results  chan []core.BookDetail
 	book     chan string
 	errs     chan error
+}
+
+// waitSettled blocks until the connection has been in #ebooks for settle, so
+// we never talk the instant we join (see defaultSettle).
+func (c *conn) waitSettled(ctx context.Context) error {
+	wait := time.Until(c.joinedAt.Add(settle))
+	if wait <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
 }
 
 // drain discards anything left over from a previous request.
@@ -408,6 +439,7 @@ func (l *Link) dial(ctx context.Context) (*conn, error) {
 
 	select {
 	case <-c.joined:
+		c.joinedAt = time.Now()
 		return c, nil
 	case <-ctx.Done():
 		c.close()

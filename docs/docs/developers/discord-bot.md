@@ -55,10 +55,17 @@ So the bot is built to look like one person with an ordinary client open:
    after the last request, so a search, picking a book and a few more searches
    reuse it. Then we QUIT. We never sit in `#ebooks` for days, and we don't join
    and quit for every request.
-4. **One request at a time.** A second request waits (the user sees "busy,
+4. **Stay quiet for 20s after joining.** `@Search` silently ignores a search
+   sent the instant someone joins: no error and no "accepted", just nothing. In
+   a Dec 2026 test, the same nick and query got no answer when sent immediately,
+   and was accepted in under 2s when sent 20s after joining. So the first
+   request on a new connection waits until `settle` (20s) after the join before
+   saying anything in `#ebooks`. A reused connection doesn't wait. People typing
+   in the web UI never hit this, and neither did the old always-connected bot.
+5. **One request at a time.** A second request waits (the user sees "busy,
    starting shortly"). Searches are rate limited to `RateLimit` anyway, and a
    second connection from the same host looks like a clone.
-5. **No coming back after a kick.** Core doesn't rejoin after a `KICK`. The
+6. **No coming back after a kick.** Core doesn't rejoin after a `KICK`. The
    request fails with `ErrKicked`, the connection is closed, and every request
    for `kickCooldown` (30m) fails at once with "try again in N minutes" without
    touching IRC.

@@ -30,10 +30,12 @@ type fakeNetwork struct {
 	sendNames bool
 	delay     time.Duration
 
-	mu    sync.Mutex
-	nicks []string
-	open  atomic.Int32
-	dials atomic.Int32
+	mu       sync.Mutex
+	nicks    []string
+	joinedAt time.Time // last JOIN
+	spokeAt  time.Time // first channel message after the last JOIN
+	open     atomic.Int32
+	dials    atomic.Int32
 }
 
 func newFakeNetwork(t *testing.T, mode searchMode) *fakeNetwork {
@@ -65,13 +67,22 @@ func (f *fakeNetwork) serve(c net.Conn) {
 	sc := bufio.NewScanner(c)
 	for sc.Scan() {
 		line := sc.Text()
+		if strings.HasPrefix(line, "PRIVMSG #ebooks :") {
+			f.markSpoke()
+		}
 		switch {
 		case strings.HasPrefix(line, "NICK "):
 			nick = strings.TrimPrefix(line, "NICK ")
 			f.mu.Lock()
 			f.nicks = append(f.nicks, nick)
 			f.mu.Unlock()
-		case strings.HasPrefix(line, "JOIN #ebooks") && f.sendNames:
+		case strings.HasPrefix(line, "JOIN #ebooks"):
+			f.mu.Lock()
+			f.joinedAt, f.spokeAt = time.Now(), time.Time{}
+			f.mu.Unlock()
+			if !f.sendNames {
+				continue
+			}
 			c.Write([]byte(":irc.test 353 " + nick + " = #ebooks :" + nick + " @search\r\n"))
 			c.Write([]byte(":irc.test 366 " + nick + " #ebooks :End of /NAMES list.\r\n"))
 		case strings.HasPrefix(line, "PRIVMSG #ebooks :@search"):
@@ -93,6 +104,15 @@ func (f *fakeNetwork) serve(c net.Conn) {
 	}
 }
 
+// markSpoke records the first channel message after a JOIN.
+func (f *fakeNetwork) markSpoke() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.spokeAt.IsZero() {
+		f.spokeAt = time.Now()
+	}
+}
+
 func (f *fakeNetwork) seenNicks() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -101,6 +121,7 @@ func (f *fakeNetwork) seenNicks() []string {
 
 func newTestLink(t *testing.T, f *fakeNetwork) *Link {
 	t.Helper()
+	shorten(t, &settle, 0) // tests that care set their own
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	l, err := NewLink(ctx, Config{
@@ -298,5 +319,33 @@ func TestReconnectsAfterKickCooldown(t *testing.T) {
 	f.mode = answerNoResults
 	if _, err := l.Search(context.Background(), "dune", nil); !errors.Is(err, ErrNoResults) {
 		t.Fatalf("err = %v, want ErrNoResults", err)
+	}
+}
+
+// We stay quiet for settle after joining: @Search ignores anyone who searches
+// the instant they join.
+func TestWaitsAfterJoiningBeforeSearching(t *testing.T) {
+	f := newFakeNetwork(t, answerNoResults)
+	f.delay = 0
+	l := newTestLink(t, f)
+	settle = 700 * time.Millisecond
+
+	if _, err := l.Search(context.Background(), "dune", nil); !errors.Is(err, ErrNoResults) {
+		t.Fatalf("err = %v, want ErrNoResults", err)
+	}
+	f.mu.Lock()
+	gap := f.spokeAt.Sub(f.joinedAt)
+	f.mu.Unlock()
+	if gap < settle {
+		t.Errorf("searched %s after joining, want at least %s", gap, settle)
+	}
+
+	// A connection that's already been in the channel doesn't wait again.
+	start := time.Now()
+	if _, err := l.Search(context.Background(), "dune", nil); !errors.Is(err, ErrNoResults) {
+		t.Fatalf("err = %v, want ErrNoResults", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("second search on a settled connection took %s", elapsed)
 	}
 }
