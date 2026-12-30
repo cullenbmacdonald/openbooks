@@ -150,9 +150,11 @@ func (server *server) registerGracefulShutdown(cancel context.CancelFunc) {
 }
 
 // startDiscordBot launches the Discord bot alongside the web server when a
-// token and guild are configured. It connects with a distinct IRC nick to avoid
-// colliding with the web server's per-browser connections, and shares the same
-// download directory and search rate limit.
+// token and guild are configured. Its connections use the configured name plus
+// a slot number (e.g. "me1", "me2") so they don't collide with the web server's
+// per-browser connections, and share the same download directory and search
+// rate limit. Don't put "bot" in the nick: #ebooks ops kick clients that
+// advertise themselves as bots.
 func (server *server) startDiscordBot(ctx context.Context) {
 	cfg := server.config
 	if cfg.DiscordToken == "" || cfg.DiscordGuildID == "" {
@@ -166,7 +168,7 @@ func (server *server) startDiscordBot(ctx context.Context) {
 		RateLimit:   cfg.SearchTimeout,
 		Debug:       cfg.Debug,
 		Log:         cfg.Log,
-		UserName:    cfg.UserName + "-bot",
+		UserName:    cfg.UserName,
 
 		MaxConnections: cfg.DiscordConnections,
 		Server:         cfg.Server,

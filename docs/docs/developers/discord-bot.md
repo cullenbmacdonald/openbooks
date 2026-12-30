@@ -44,7 +44,7 @@ Now each request works like a browser tab on the web server:
 1. `Pool.open` takes a free **slot** (at most `MaxConnections`, default 3,
    `--discord-connections`). If none is free the caller waits, and the user sees
    a "busy, starting shortly" message.
-2. It connects as `<name>-bot<slot>` (e.g. `me-bot1`, `me-bot2`) so concurrent
+2. It connects as `<name><slot>` (e.g. `me1`, `me2`) so concurrent
    connections never collide on a nick, and waits until the server's NAMES list
    for `#ebooks` arrives (the join is confirmed) — up to `joinTimeout` (60s).
 3. The search or download runs with that connection's own `core.Handlers`, so
@@ -63,6 +63,14 @@ others. Other behavior:
   8-minute search timeout.
 - If a connection drops mid-request, the request fails immediately with
   `ErrConnectionLost`; the next request gets a fresh connection.
+- If an op kicks the connection, the request fails immediately with `ErrKicked`
+  (core does not rejoin after a kick).
+
+**Don't put "bot" in the nick.** In Dec 2026 a `#ebooks` op started kicking
+clients that look automated, with the reason `bot`. Our `<name>-bot` nick got
+kicked, along with `openbooks`, `openbooks-user`, `ZakkuBot` and others, while
+the web server's plain `<name>` nick was left alone. Short-lived connections with
+ordinary nicks are the best defence; auto-rejoining after a kick invites a ban.
 
 Keep `MaxConnections` small: IRC networks limit connections per host, and the
 web server's per-browser connections count too.
@@ -74,7 +82,7 @@ launches `discord.Run` in a goroutine bound to the server's context. That
 goroutine supervises the bot: if `Run` fails (e.g. IRC or Discord was
 unreachable at startup) it is retried with backoff (10s → 5m) rather than
 leaving the web server up and the bot dead until a restart. The bot's
-connections use **distinct IRC nicks** (`<name>-bot1`, `<name>-bot2`, …) so they
+connections use **distinct IRC nicks** (`<name>1`, `<name>2`, …) so they
 don't collide with each other or with the web server's per-browser connections. It shares the same download directory,
 search rate limit, `--log`, and `--debug` settings.
 

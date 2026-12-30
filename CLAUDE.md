@@ -81,14 +81,15 @@ don't "fix" it unless that's the task.
   deadline so a stalled sender fails instead of hanging with a `.temp` file.
 - **The Discord bot opens an IRC connection per search/download** from a
   small `Pool` (`--discord-connections`, default 3), with nicks
-  `<name>-bot1`, `<name>-bot2`, … It used to share one connection, which
+  `<name>1`, `<name>2`, … (**never put "bot" in a nick**: #ebooks ops kick
+  clients that look like bots). It used to share one connection, which
   serialized every user and let one wedged link break the bot for everyone — don't
   go back to that without reading
   [Discord Bot](docs/docs/developers/discord-bot.md). Close a pooled connection by
   cancelling its reader context *before* `Disconnect`, or core's auto-reconnect
   revives it. The core stack also self-heals long-lived connections (web/CLI): an
-  idle-read watchdog in `irc.Conn`, (re)JOIN on `001`/`404`/`442`/`KICK`, and nick
-  fallback on `433`.
+  idle-read watchdog in `irc.Conn`, (re)JOIN on `001`/`404`/`442`, and nick
+  fallback on `433`. It deliberately does **not** rejoin after a `KICK`.
 - **Don't commit `server/app/package-lock.json` churn.** npm rewrites it with
   `"peer": true` noise; keep it out of unrelated commits.
 

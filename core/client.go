@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/evan-buss/openbooks/dcc"
@@ -59,6 +60,12 @@ type Handlers struct {
 	// link and rejoins the channel following an unexpected drop.
 	Reconnected func()
 
+	// Kicked, if set, is called when a channel operator kicks us from #ebooks,
+	// with the op's nick and stated reason. A kick is deliberate, so the client
+	// does NOT rejoin on its own (auto-rejoining after a kick is how you get
+	// banned). If nil, the kick is reported through Erred instead.
+	Kicked func(by, reason string)
+
 	// Progress, if set, returns the io.Writer used to report download progress
 	// for a given file. It may return nil.
 	Progress func(filename string, size int64) io.Writer
@@ -75,6 +82,11 @@ type IrcClient struct {
 	enableTLS  bool   // whether the connection uses TLS (for reconnects)
 	baseNick   string // the configured nick; restored on every reconnect
 	servers    IrcServers
+
+	// kicked is set when an op kicks us. While set we don't rejoin on 404/442
+	// (that would be an auto-rejoin by another route). A fresh connection
+	// (reconnect) clears it.
+	kicked atomic.Bool
 }
 
 // NewIrcClient creates a client whose downloaded files are written to saveDir.
@@ -177,6 +189,7 @@ func (c *IrcClient) readLoop(ctx context.Context, handler EventHandler, h Handle
 func (c *IrcClient) reconnect() error {
 	c.Conn.Disconnect()
 	c.Conn.SetNick(c.baseNick)
+	c.kicked.Store(false)
 	return Join(c.Conn, c.serverName, c.enableTLS)
 }
 
@@ -215,6 +228,10 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 		c.Conn.Nick(nick)
 	}
 	handler[NotInChannel] = func(line string) {
+		if c.kicked.Load() {
+			// We were kicked; rejoining here would just be an auto-rejoin.
+			return
+		}
 		log.Printf("IRC: not able to send to #ebooks, rejoining: %s", line)
 		c.Conn.JoinChannel("ebooks")
 	}
@@ -224,9 +241,23 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 		if len(fields) < 4 || !strings.EqualFold(fields[3], c.Conn.CurrentNick()) {
 			return
 		}
-		log.Printf("IRC: kicked from %s, rejoining: %s", fields[2], line)
-		time.Sleep(5 * time.Second)
-		c.Conn.JoinChannel("ebooks")
+		by := strings.TrimPrefix(fields[0], ":")
+		if i := strings.Index(by, "!"); i != -1 {
+			by = by[:i]
+		}
+		reason := ""
+		if i := strings.Index(line, " :"); i != -1 {
+			reason = line[i+2:]
+		}
+		// Ops kick on purpose (e.g. for looking like a bot). Don't rejoin:
+		// auto-rejoining after a kick escalates to a ban. Report it instead.
+		c.kicked.Store(true)
+		log.Printf("IRC: kicked from %s by %s (%s); not rejoining", fields[2], by, reason)
+		if h.Kicked != nil {
+			h.Kicked(by, reason)
+			return
+		}
+		invoke(h.Erred, fmt.Errorf("kicked from #ebooks by %s: %s", by, reason))
 	}
 	handler[ServerList] = func(text string) {
 		c.servers = ParseServers(text)

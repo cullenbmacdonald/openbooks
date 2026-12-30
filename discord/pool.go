@@ -24,6 +24,7 @@ var (
 	ErrNoAck          = errors.New("the IRC search bot didn't respond — it may be down, please try again later")
 	ErrConnectionLost = errors.New("lost the connection to IRC, please try again")
 	ErrJoinTimeout    = errors.New("couldn't join the #ebooks channel on IRC, please try again")
+	ErrKicked         = errors.New("an #ebooks channel operator kicked the bot's IRC connection, please try again in a few minutes")
 )
 
 const (
@@ -269,6 +270,12 @@ func (p *Pool) open(ctx context.Context, onWait func()) (*conn, error) {
 		// A drop mid-request loses whatever we asked for, so fail fast rather
 		// than waiting out the timeout on a fresh connection that never asked.
 		Disconnected: func() { send(c.errs, ErrConnectionLost) },
+		// Kicked by an op: this connection can't do anything more (core won't
+		// rejoin), so fail the request now instead of waiting out the timeout.
+		Kicked: func(by, reason string) {
+			log.Printf("%s was kicked from #ebooks by %s: %s", nick, by, reason)
+			send(c.errs, ErrKicked)
+		},
 		Progress: func(filename string, size int64) io.Writer {
 			log.Printf("Receiving %q (%s)", filename, humanBytes(size))
 			if p.cfg.Debug {
