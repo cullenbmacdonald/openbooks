@@ -27,64 +27,69 @@ separate IRC connection (see "Isolation" below).
   short-lived in-memory `session` map (keyed by a UUID embedded in the select
   menu's custom id) so a selection can be mapped back to its result set; reaped
   after `sessionTTL`.
-- **`discord/pool.go`** — `Pool`: gives **every search and every download its
-  own short-lived `core.IrcClient`** and exposes a synchronous
-  `Search` / `Download` API with timeouts, rate limiting, and progress logging.
+- **`discord/link.go`** — `Link`: the bot's single on-demand IRC connection
+  (a `core.IrcClient`). Exposes a synchronous `Search` / `Download` API with
+  timeouts, rate limiting, kick handling, and progress logging.
 
-## Why a connection per request
+## How the bot uses IRC: one person, not a bot
 
-The bot used to share **one** long-lived IRC connection between all Discord
-users (a `Broker` serialized requests over it). That had two problems: only one
-search or download could run at a time, so a second user's request queued and
-often timed out; and when that one connection went bad while still looking alive,
-the bot broke for everyone until the service was restarted.
+In Dec 2026 a human `#ebooks` op (`fruitloops`) went through the channel kicking
+about 25 clients that looked automated, with the reason `bot`. They included our
+`<name>-bot`, `openbooks`, `openbooks-user`, `openbooks_mcp`, `ZakkuBot` and
+`DCCGrabber_…`. Most had been sitting in the channel for days. Two clients that
+rejoined after the kick were kicked again and then **banned by host**
+(`MODE +b *!*@<host>`). A host ban on us would take the web UI down too, since
+everything comes from the same IP.
 
-Now each request works like a browser tab on the web server:
+So the bot is built to look like one person with an ordinary client open:
 
-1. `Pool.open` takes a free **slot** (at most `MaxConnections`, default 3,
-   `--discord-connections`). If none is free the caller waits, and the user sees
-   a "busy, starting shortly" message.
-2. It connects as `<name><slot>` (e.g. `me1`, `me2`) so concurrent
-   connections never collide on a nick, and waits until the server's NAMES list
-   for `#ebooks` arrives (the join is confirmed) — up to `joinTimeout` (60s).
-3. The search or download runs with that connection's own `core.Handlers`, so
-   replies need no correlation: whatever arrives on the connection belongs to
-   the one request.
-4. The connection is closed (reader context cancelled first, so core's
-   auto-reconnect doesn't kick in) and the slot freed.
+1. **One nick, `--discord-nick`** (default `ianedwards`). It must be an
+   ordinary name, never anything with "bot" in it, and differ from the web's
+   `--name`; if they're the same, `_` is appended. Don't rotate nicks: several
+   names from one host looks like clones or ban evasion, and ops ban by host
+   anyway.
+2. **Connect on demand.** Nothing is opened until a Discord request arrives.
+   `Link.dial` connects and waits for the server's NAMES list for `#ebooks`
+   (the join is confirmed), up to `joinTimeout` (60s).
+3. **Linger, then leave.** A healthy connection stays open for `linger` (20m)
+   after the last request, so a search, picking a book and a few more searches
+   reuse it. Then we QUIT. We never sit in `#ebooks` for days, and we don't join
+   and quit for every request.
+4. **One request at a time.** A second request waits (the user sees "busy,
+   starting shortly"). Searches are rate limited to `RateLimit` anyway, and a
+   second connection from the same host looks like a clone.
+5. **No coming back after a kick.** Core doesn't rejoin after a `KICK`. The
+   request fails with `ErrKicked`, the connection is closed, and every request
+   for `kickCooldown` (30m) fails at once with "try again in N minutes" without
+   touching IRC.
 
-A search and the later download are separate connections: the user can take
-minutes to pick a book, and holding a connection open meanwhile would block
-others. Other behavior:
+### Staying healthy
 
-- The search rate limit (`RateLimit`) is enforced across all connections.
-- A search the search bot never acknowledges (`has been accepted`) within
-  `searchAckTimeout` (2m) fails with `ErrNoAck` instead of waiting out the full
-  8-minute search timeout.
-- If a connection drops mid-request, the request fails immediately with
-  `ErrConnectionLost`; the next request gets a fresh connection.
-- If an op kicks the connection, the request fails immediately with `ErrKicked`
-  (core does not rejoin after a kick).
+The old design shared one connection that lived forever. When it went bad while
+still answering PINGs, the bot broke for everyone until a restart. Now:
 
-**Don't put "bot" in the nick.** In Dec 2026 a `#ebooks` op started kicking
-clients that look automated, with the reason `bot`. Our `<name>-bot` nick got
-kicked, along with `openbooks`, `openbooks-user`, `ZakkuBot` and others, while
-the web server's plain `<name>` nick was left alone. Short-lived connections with
-ordinary nicks are the best defence; auto-rejoining after a kick invites a ban.
-
-Keep `MaxConnections` small: IRC networks limit connections per host, and the
-web server's per-browser connections count too.
+- **Failed requests close the connection.** A timeout, a drop, an
+  unacknowledged search or a join failure throws the connection away, and the
+  next request dials a fresh one. "No results" and "server offline" are normal
+  answers and keep the connection.
+- **Drops are never revived by core.** If the link drops while idle, it's closed
+  instead of letting core's auto-reconnect revive it. Always cancel the reader
+  context *before* `Disconnect`, which is what `conn.close` does.
+- **Leftovers are discarded.** Events left from a previous request are drained
+  before each new one.
+- **Quick failure on no acknowledgement.** A search the search bot never
+  acknowledges (`has been accepted`) within `searchAckTimeout` (2m) fails with
+  `ErrNoAck` instead of waiting out the full 8-minute search timeout.
 
 ## Isolation from the web server
 
 `server.startDiscordBot` builds a `discord.Config` from the server config and
 launches `discord.Run` in a goroutine bound to the server's context. That
-goroutine supervises the bot: if `Run` fails (e.g. IRC or Discord was
-unreachable at startup) it is retried with backoff (10s → 5m) rather than
-leaving the web server up and the bot dead until a restart. The bot's
-connections use **distinct IRC nicks** (`<name>1`, `<name>2`, …) so they
-don't collide with each other or with the web server's per-browser connections. It shares the same download directory,
-search rate limit, `--log`, and `--debug` settings.
+goroutine supervises the bot: if `Run` fails it is retried with backoff
+(10s → 5m) rather than leaving the web server up and the bot dead until a
+restart. The bot uses its own nick so it doesn't collide with the web server's
+per-browser connections. It shares the same download directory, search rate
+limit, `--log`, and `--debug` settings.
 
 ## Configuration
 
@@ -94,7 +99,8 @@ Enabled when **both** a token and a guild id are present:
 |------|-----|-------|
 | `--discord-token` | `DISCORD_TOKEN` | Bot token (Developer Portal → your app → Bot → Reset Token) |
 | `--discord-guild` | — | Guild (server) id; registers the command instantly in that guild |
-| `--discord-connections` | — | Max IRC connections at once (default 3) — i.e. how many searches/downloads run in parallel |
+| `--discord-nick` | — | The bot's IRC nick (default `ianedwards`). An ordinary name, not the same as `--name` |
+| `--discord-connections` | — | Deprecated and ignored (the bot uses one connection) |
 
 ```bash
 openbooks server --name yournick \

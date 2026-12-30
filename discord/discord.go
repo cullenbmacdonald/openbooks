@@ -26,12 +26,11 @@ type Config struct {
 	Debug       bool          // Enable verbose progress/debug logging on stdout.
 	Log         bool          // Write raw IRC traffic to a log file under <dir>/logs.
 
-	// MaxConnections caps how many IRC connections run at once (one per search
-	// or download). Zero means DefaultMaxConnections.
-	MaxConnections int
-
 	// IRC settings (sourced from the shared global flags).
-	UserName  string // Nick prefix; each connection appends its slot number.
+	//
+	// Nick is the bot's IRC nick. Make it an ordinary name: #ebooks ops kick
+	// clients that look like bots (e.g. anything with "bot" in the nick).
+	Nick      string
 	Server    string
 	EnableTLS bool
 	SearchBot string
@@ -51,7 +50,7 @@ type session struct {
 }
 
 type bot struct {
-	pool     *Pool
+	link     *Link
 	booksDir string // absolute directory where downloads are saved
 
 	mu       sync.Mutex
@@ -59,8 +58,8 @@ type bot struct {
 }
 
 // Run opens the Discord session, registers the /request-book
-// command, and runs until ctx is cancelled. IRC connections are opened per
-// request by the Pool, so Run itself doesn't depend on IRC being reachable. The caller owns the lifecycle
+// command, and runs until ctx is cancelled. The IRC connection is opened on
+// demand by the Link, so Run itself doesn't depend on IRC being reachable. The caller owns the lifecycle
 // (e.g. signal handling); Run performs best-effort cleanup on exit.
 //
 // It is intended to run alongside the web server: when a token and guild are
@@ -70,12 +69,12 @@ func Run(ctx context.Context, cfg Config) error {
 		return errors.New("a Discord bot token is required")
 	}
 
-	pool, err := NewPool(ctx, cfg)
+	link, err := NewLink(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	log.Printf("Discord: each request opens its own IRC connection to %s (nicks %s1..%d)", cfg.Server, cfg.UserName, cap(pool.slots))
+	defer link.Close()
+	log.Printf("Discord: connects to %s as %s on demand, leaving after %s idle", cfg.Server, cfg.Nick, linger)
 
 	dg, err := discordgo.New("Bot " + cfg.Token)
 	if err != nil {
@@ -91,7 +90,7 @@ func Run(ctx context.Context, cfg Config) error {
 	log.Printf("Discord: downloads will be saved to %s", booksDir)
 
 	b := &bot{
-		pool:     pool,
+		link:     link,
 		booksDir: booksDir,
 		sessions: make(map[string]*session),
 	}
@@ -169,7 +168,7 @@ func (b *bot) handleRequest(s *discordgo.Session, i *discordgo.InteractionCreate
 		ctx, cancel := context.WithTimeout(context.Background(), searchTimeout+30*time.Second)
 		defer cancel()
 
-		books, err := b.pool.Search(ctx, query, func() {
+		books, err := b.link.Search(ctx, query, func() {
 			b.editContent(s, i, fmt.Sprintf("⏳ Busy with other requests — your search for *%s* will start shortly…", query))
 		})
 		if err != nil {
@@ -251,7 +250,7 @@ func (b *bot) handleSelect(s *discordgo.Session, i *discordgo.InteractionCreate)
 		ctx, cancel := context.WithTimeout(context.Background(), downloadTimeout+30*time.Second)
 		defer cancel()
 
-		path, err := b.pool.Download(ctx, book.Full, func() {
+		path, err := b.link.Download(ctx, book.Full, func() {
 			b.followup(s, i, "⏳ Busy with other requests — your download will start shortly…")
 		})
 		if err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,10 +64,10 @@ type Config struct {
 	// set, a Discord bot runs alongside the web server.
 	DiscordToken   string
 	DiscordGuildID string
-	// DiscordConnections caps the bot's concurrent IRC connections (one per
-	// search/download). Zero uses the discord package default.
-	DiscordConnections int
-	Debug              bool
+	// DiscordNick is the Discord bot's IRC nick. It must differ from UserName
+	// (the web server's nick) and shouldn't look like a bot.
+	DiscordNick string
+	Debug       bool
 }
 
 func New(config Config) *server {
@@ -150,11 +151,10 @@ func (server *server) registerGracefulShutdown(cancel context.CancelFunc) {
 }
 
 // startDiscordBot launches the Discord bot alongside the web server when a
-// token and guild are configured. Its connections use the configured name plus
-// a slot number (e.g. "me1", "me2") so they don't collide with the web server's
-// per-browser connections, and share the same download directory and search
-// rate limit. Don't put "bot" in the nick: #ebooks ops kick clients that
-// advertise themselves as bots.
+// token and guild are configured. It uses its own IRC nick (--discord-nick) so it
+// doesn't collide with the web server's per-browser connections, and shares the
+// same download directory and search rate limit. Don't put "bot" in the nick:
+// #ebooks ops kick clients that advertise themselves as bots.
 func (server *server) startDiscordBot(ctx context.Context) {
 	cfg := server.config
 	if cfg.DiscordToken == "" || cfg.DiscordGuildID == "" {
@@ -168,13 +168,11 @@ func (server *server) startDiscordBot(ctx context.Context) {
 		RateLimit:   cfg.SearchTimeout,
 		Debug:       cfg.Debug,
 		Log:         cfg.Log,
-		UserName:    cfg.UserName,
-
-		MaxConnections: cfg.DiscordConnections,
-		Server:         cfg.Server,
-		EnableTLS:      cfg.EnableTLS,
-		SearchBot:      cfg.SearchBot,
-		Version:        cfg.UserAgent,
+		Nick:        discordNick(cfg.DiscordNick, cfg.UserName),
+		Server:      cfg.Server,
+		EnableTLS:   cfg.EnableTLS,
+		SearchBot:   cfg.SearchBot,
+		Version:     cfg.UserAgent,
 	}
 
 	// Run the bot under a supervisor: if it fails (e.g. IRC or Discord was
@@ -215,4 +213,19 @@ func createBooksDirectory(config Config) {
 	if err != nil {
 		panic(err)
 	}
+}
+
+// discordNick returns the Discord bot's IRC nick, making sure it can't collide
+// with the web server's own nick.
+func discordNick(nick, webNick string) string {
+	nick = strings.TrimSpace(nick)
+	if nick == "" {
+		nick = "ianedwards"
+	}
+	if strings.EqualFold(nick, webNick) {
+		alt := nick + "_"
+		log.Printf("Discord nick %q is the same as the web server's --name; using %q", nick, alt)
+		return alt
+	}
+	return nick
 }

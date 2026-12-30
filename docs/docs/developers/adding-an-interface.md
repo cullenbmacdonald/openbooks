@@ -51,20 +51,22 @@ This is the key architectural choice and dictates how much glue you write.
   each user's `IrcClient` only ever handles that user's replies. Set callbacks
   that route to that user. No serialization needed. Costs one IRC connection per
   active user.
-- **One connection per request** (like `discord/`): a bounded pool opens a fresh
-  `IrcClient` for each search/download and closes it afterwards. Same trivial
-  correlation, requests run in parallel up to the cap, and a bad connection only
-  fails one request. See `discord/pool.go` for a working synchronous wrapper
-  (`Search`/`Download` with timeouts + rate limiting).
+- **One on-demand connection, one request at a time** (like `discord/`): open an
+  `IrcClient` when a request arrives, keep it for a while after the last one,
+  then quit. Running requests one at a time keeps correlation trivial, and
+  discarding the connection whenever a request fails means a bad link only
+  fails one request. See `discord/link.go` for a working synchronous wrapper
+  (`Search`/`Download` with timeouts, rate limiting and kick handling).
 - **One shared connection for everyone**: you must correlate asynchronous IRC
   replies back to the requester yourself. IRC replies carry no request id, so you
   end up serializing every request, and one wedged connection stalls all users.
   The Discord bot used to work this way and moved off it.
 
-Give each concurrent connection a **distinct IRC nick** (the Discord bot uses
-`<name>-bot1`, `<name>-bot2`, …) so they don't collide with each other or the web
-server. `core.IrcClient` falls back to an alternate nick on `433`, but distinct
-nicks avoid the round-trip.
+Give each interface its **own ordinary-looking IRC nick** (the Discord bot uses
+`--discord-nick`) so it doesn't collide with the web server. Never put "bot" in a
+nick, and don't open many connections or rotate nicks from one host: #ebooks ops
+kick bot-looking clients and ban by host. See [Discord Bot](./discord-bot.md).
+`core.IrcClient` falls back to an alternate nick on `433`.
 
 ### Save location
 

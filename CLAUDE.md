@@ -25,7 +25,7 @@ See [Adding an Interface](docs/docs/developers/adding-an-interface.md).
 | `core/` | Shared orchestration: `IrcClient`, `Handlers`, search/download, parsers |
 | `cli/` | Terminal interface (wraps `core.IrcClient`) |
 | `server/` | Web server: chi router, websockets, embedded React app (`//go:embed app/dist`) |
-| `discord/` | Discord bot: `Run` + `Pool` (one short-lived IRC connection per search/download) |
+| `discord/` | Discord bot: `Run` + `Link` (one on-demand IRC connection that leaves when idle) |
 | `desktop/` | Native webview over the web server |
 | `cmd/openbooks/` | Cobra entrypoint (default desktop; `server` / `cli` subcommands) |
 | `cmd/mock_server/`, `mock/` | Mock IRC + DCC servers for local dev/tests |
@@ -79,15 +79,15 @@ don't "fix" it unless that's the task.
   blocked. See [IRC & DCC](docs/docs/developers/irc-and-dcc.md).
 - **DCC transfers can stall.** `dcc/dcc.go` has a dial timeout + per-read idle
   deadline so a stalled sender fails instead of hanging with a `.temp` file.
-- **The Discord bot opens an IRC connection per search/download** from a
-  small `Pool` (`--discord-connections`, default 3), with nicks
-  `<name>1`, `<name>2`, … (**never put "bot" in a nick**: #ebooks ops kick
-  clients that look like bots). It used to share one connection, which
-  serialized every user and let one wedged link break the bot for everyone — don't
-  go back to that without reading
-  [Discord Bot](docs/docs/developers/discord-bot.md). Close a pooled connection by
-  cancelling its reader context *before* `Disconnect`, or core's auto-reconnect
-  revives it. The core stack also self-heals long-lived connections (web/CLI): an
+- **The Discord bot must look like one person, not a bot.** #ebooks ops kick
+  bot-looking clients and host-ban ones that come back, which would also take
+  down the web UI. So `discord.Link` uses **one** ordinary nick
+  (`--discord-nick`, never containing "bot"), connects on demand, leaves after
+  20m idle, runs one request at a time, and stays off IRC for 30m after a kick.
+  Don't add nick rotation, parallel connections, or 24/7 idling without reading
+  [Discord Bot](docs/docs/developers/discord-bot.md). A failed request discards
+  its connection; close one by cancelling its reader context *before*
+  `Disconnect`, or core's auto-reconnect revives it. The core stack also self-heals long-lived connections (web/CLI): an
   idle-read watchdog in `irc.Conn`, (re)JOIN on `001`/`404`/`442`, and nick
   fallback on `433`. It deliberately does **not** rejoin after a `KICK`.
 - **Don't commit `server/app/package-lock.json` churn.** npm rewrites it with

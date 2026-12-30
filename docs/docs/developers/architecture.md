@@ -84,9 +84,10 @@ callbacks (print to stdout, push JSON over a websocket, reply in Discord).
   marshal the same JSON responses (`server/messages.go`) and push them over the
   socket. Serves the embedded React app. This per-connection model is how each
   user's IRC responses stay isolated.
-- **`discord/`** — a short-lived `IrcClient` **per search or download**, from a
-  small `Pool` (`discord/pool.go`) that caps concurrent connections and exposes
-  a synchronous `Search`/`Download`. See [Discord Bot](./discord-bot.md).
+- **`discord/`** — a single on-demand `IrcClient` managed by `Link`
+  (`discord/link.go`). It connects when a request arrives, leaves after 20m idle,
+  runs one request at a time and exposes a synchronous `Search`/`Download`. See
+  [Discord Bot](./discord-bot.md).
 - **`desktop/`** — starts the web server and opens it in a native webview.
 
 ## Connection models: current and future
