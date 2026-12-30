@@ -181,3 +181,41 @@ func TestConnectionEventIgnoresChatter(t *testing.T) {
 		}
 	}
 }
+
+// @Search ignores searches sent right after joining, so Search must hold the
+// message until we've been in #ebooks for JoinSettle, and not wait again after.
+func TestSearchWaitsUntilSettledInChannel(t *testing.T) {
+	old := JoinSettle
+	JoinSettle = 600 * time.Millisecond
+	t.Cleanup(func() { JoinSettle = old })
+
+	f := newFakeIRC(t)
+	client := startClient(t, f, Handlers{})
+	conn := f.accept(t)
+	f.expect(t, "JOIN #ebooks", 5*time.Second)
+	if got := client.SettleRemaining(); got != JoinSettle {
+		t.Errorf("SettleRemaining before joining = %s, want %s", got, JoinSettle)
+	}
+
+	conn.Write([]byte(":irc.test 353 tester = #ebooks :tester @search\r\n"))
+	conn.Write([]byte(":irc.test 366 tester #ebooks :End of /NAMES list.\r\n"))
+	// Give the reader a moment to record the join.
+	deadline := time.Now().Add(2 * time.Second)
+	for client.SettleRemaining() == JoinSettle && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	joined := time.Now()
+
+	go client.Search("search", "dune")
+	f.expect(t, "PRIVMSG #ebooks :@search dune", 5*time.Second)
+	if gap := time.Since(joined); gap < JoinSettle-100*time.Millisecond {
+		t.Errorf("search sent %s after joining, want about %s", gap, JoinSettle)
+	}
+
+	start := time.Now()
+	client.Search("search", "again")
+	if took := time.Since(start); took > 200*time.Millisecond {
+		t.Errorf("second search waited %s; should be immediate once settled", took)
+	}
+	f.expect(t, "PRIVMSG #ebooks :@search again", 5*time.Second)
+}

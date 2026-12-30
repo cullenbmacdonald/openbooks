@@ -59,9 +59,10 @@ So the bot is built to look like one person with an ordinary client open:
    sent the instant someone joins: no error and no "accepted", just nothing. In
    a Dec 2026 test, the same nick and query got no answer when sent immediately,
    and was accepted in under 2s when sent 20s after joining. So the first
-   request on a new connection waits until `settle` (20s) after the join before
-   saying anything in `#ebooks`. A reused connection doesn't wait. People typing
-   in the web UI never hit this, and neither did the old always-connected bot.
+   request on a new connection waits (`core.JoinSettle`, enforced by
+   `IrcClient` for every interface) before saying anything in `#ebooks`. A
+   reused connection doesn't wait. The web UI hit this too, when a search was
+   sent about 2s after the page connected.
 5. **One request at a time.** A second request waits (the user sees "busy,
    starting shortly"). Searches are rate limited to `RateLimit` anyway, and a
    second connection from the same host looks like a clone.

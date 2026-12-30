@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/evan-buss/openbooks/core"
 )
 
 // searchMode controls how the fake server answers a search.
@@ -121,7 +123,7 @@ func (f *fakeNetwork) seenNicks() []string {
 
 func newTestLink(t *testing.T, f *fakeNetwork) *Link {
 	t.Helper()
-	shorten(t, &settle, 0) // tests that care set their own
+	shorten(t, &core.JoinSettle, 0) // tests that care set their own
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	l, err := NewLink(ctx, Config{
@@ -322,13 +324,13 @@ func TestReconnectsAfterKickCooldown(t *testing.T) {
 	}
 }
 
-// We stay quiet for settle after joining: @Search ignores anyone who searches
+// We stay quiet for core.JoinSettle after joining: @Search ignores anyone who searches
 // the instant they join.
 func TestWaitsAfterJoiningBeforeSearching(t *testing.T) {
 	f := newFakeNetwork(t, answerNoResults)
 	f.delay = 0
 	l := newTestLink(t, f)
-	settle = 700 * time.Millisecond
+	core.JoinSettle = 700 * time.Millisecond
 
 	if _, err := l.Search(context.Background(), "dune", nil); !errors.Is(err, ErrNoResults) {
 		t.Fatalf("err = %v, want ErrNoResults", err)
@@ -336,8 +338,8 @@ func TestWaitsAfterJoiningBeforeSearching(t *testing.T) {
 	f.mu.Lock()
 	gap := f.spokeAt.Sub(f.joinedAt)
 	f.mu.Unlock()
-	if gap < settle {
-		t.Errorf("searched %s after joining, want at least %s", gap, settle)
+	if gap < core.JoinSettle {
+		t.Errorf("searched %s after joining, want at least %s", gap, core.JoinSettle)
 	}
 
 	// A connection that's already been in the channel doesn't wait again.

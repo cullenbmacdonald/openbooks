@@ -130,14 +130,35 @@ func (c *Client) sendSearchRequest(s *SearchRequest, server *server) {
 		return
 	}
 
-	c.bookClient.Search(server.config.SearchBot, s.Query)
-	server.lastSearch = time.Now()
+	// @Search ignores searches sent right after joining #ebooks, so the IRC
+	// client holds the search until it has settled in the channel (see
+	// core.JoinSettle). Send it from a goroutine so the browser isn't blocked,
+	// and count the rate limit from when it actually goes out.
+	wait := c.bookClient.SettleRemaining()
+	server.lastSearch = time.Now().Add(wait)
+	go func() {
+		if c.bookClient.WaitSettled(c.ctx) != nil {
+			return // the browser went away
+		}
+		c.bookClient.Search(server.config.SearchBot, s.Query)
+	}()
 
+	if wait > 0 {
+		c.send <- newStatusResponse(NOTIFY, fmt.Sprintf("Joining #ebooks. Your search will be sent in %d seconds.", int(wait.Seconds())+1))
+		return
+	}
 	c.send <- newStatusResponse(NOTIFY, "Search request sent.")
 }
 
 // handle DownloadRequests by sending the request to the book server
 func (c *Client) sendDownloadRequest(d *DownloadRequest) {
-	c.bookClient.Download(d.Book)
+	// Download waits until we've settled in #ebooks (usually already true by
+	// the time someone picks a result); don't block the websocket meanwhile.
+	go func() {
+		if c.bookClient.WaitSettled(c.ctx) != nil {
+			return
+		}
+		c.bookClient.Download(d.Book)
+	}()
 	c.send <- newStatusResponse(NOTIFY, "Download request received.")
 }

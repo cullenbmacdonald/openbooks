@@ -15,6 +15,18 @@ import (
 	"github.com/evan-buss/openbooks/irc"
 )
 
+// JoinSettle is how long the client stays quiet in #ebooks after joining.
+// @Search silently ignores a search sent right after someone joins (an anti-bot
+// rule): in a Dec 2026 test the same nick and query got no answer when sent
+// immediately, or 2s after joining, and was accepted within 2s when sent 20s
+// after joining. Search and Download wait for it automatically. A variable so
+// tests can shorten it.
+var JoinSettle = 20 * time.Second
+
+// joinWaitLimit bounds how long Search/Download wait for a join that never
+// comes before sending anyway.
+const joinWaitLimit = 60 * time.Second
+
 // Handlers contains the callbacks an IrcClient invokes as IRC events are
 // processed. Post-processing (DCC download + parsing) is performed before these
 // are called, so consumers receive ready-to-use data. Nil callbacks are skipped.
@@ -87,6 +99,9 @@ type IrcClient struct {
 	// (that would be an auto-rejoin by another route). A fresh connection
 	// (reconnect) clears it.
 	kicked atomic.Bool
+
+	// joinedAt is when we last joined #ebooks (UnixNano), 0 while not in it.
+	joinedAt atomic.Int64
 }
 
 // NewIrcClient creates a client whose downloaded files are written to saveDir.
@@ -126,11 +141,56 @@ func (c *IrcClient) Reconnect() {
 }
 
 // Search sends a query to the search bot. Results are delivered via Handlers.
-func (c *IrcClient) Search(searchBot, query string) { SearchBook(c.Conn, searchBot, query) }
+// It blocks until the client has been in #ebooks for JoinSettle (see
+// SettleRemaining).
+func (c *IrcClient) Search(searchBot, query string) {
+	c.WaitSettled(context.Background())
+	SearchBook(c.Conn, searchBot, query)
+}
 
 // Download requests a book by its full result line. The file is delivered via
 // Handlers.
-func (c *IrcClient) Download(book string) { DownloadBook(c.Conn, book) }
+// Like Search, it first waits until the client has settled in #ebooks.
+func (c *IrcClient) Download(book string) {
+	c.WaitSettled(context.Background())
+	DownloadBook(c.Conn, book)
+}
+
+// SettleRemaining reports how long until it's safe to speak in #ebooks: zero
+// once we've been in the channel for JoinSettle. While not yet joined it
+// returns JoinSettle as an estimate.
+func (c *IrcClient) SettleRemaining() time.Duration {
+	j := c.joinedAt.Load()
+	if j == 0 {
+		return JoinSettle
+	}
+	return max(time.Until(time.Unix(0, j).Add(JoinSettle)), 0)
+}
+
+// WaitSettled blocks until we've been in #ebooks for JoinSettle, ctx is done,
+// or (if we never manage to join) joinWaitLimit passes. It only returns an
+// error when ctx is done.
+func (c *IrcClient) WaitSettled(ctx context.Context) error {
+	giveUp := time.Now().Add(joinWaitLimit)
+	for {
+		var wait time.Duration
+		if j := c.joinedAt.Load(); j != 0 {
+			if wait = time.Until(time.Unix(0, j).Add(JoinSettle)); wait <= 0 {
+				return nil
+			}
+		} else {
+			if time.Now().After(giveUp) {
+				return nil
+			}
+			wait = 100 * time.Millisecond // poll until the join lands
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
 
 // StartReader begins processing IRC events in a goroutine, dispatching to the
 // given handlers. If the IRC link drops unexpectedly, it automatically
@@ -190,6 +250,7 @@ func (c *IrcClient) reconnect() error {
 	c.Conn.Disconnect()
 	c.Conn.SetNick(c.baseNick)
 	c.kicked.Store(false)
+	c.joinedAt.Store(0)
 	return Join(c.Conn, c.serverName, c.enableTLS)
 }
 
@@ -233,6 +294,7 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 			return
 		}
 		log.Printf("IRC: not able to send to #ebooks, rejoining: %s", line)
+		c.joinedAt.Store(0)
 		c.Conn.JoinChannel("ebooks")
 	}
 	handler[Kicked] = func(line string) {
@@ -252,6 +314,7 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 		// Ops kick on purpose (e.g. for looking like a bot). Don't rejoin:
 		// auto-rejoining after a kick escalates to a ban. Report it instead.
 		c.kicked.Store(true)
+		c.joinedAt.Store(0)
 		log.Printf("IRC: kicked from %s by %s (%s); not rejoining", fields[2], by, reason)
 		if h.Kicked != nil {
 			h.Kicked(by, reason)
@@ -260,6 +323,9 @@ func (c *IrcClient) eventHandlers(h Handlers) EventHandler {
 		invoke(h.Erred, fmt.Errorf("kicked from #ebooks by %s: %s", by, reason))
 	}
 	handler[ServerList] = func(text string) {
+		// The end of the NAMES list confirms we're in the channel; start the
+		// settle clock on the first one after (re)joining.
+		c.joinedAt.CompareAndSwap(0, time.Now().UnixNano())
 		c.servers = ParseServers(text)
 		if h.ServerList != nil {
 			h.ServerList(c.servers)
